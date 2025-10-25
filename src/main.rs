@@ -1,6 +1,6 @@
 use chrono::{DateTime, Local};
 use clap::Parser;
-use colored::*;
+use colored::Colorize;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -13,6 +13,7 @@ use std::time::Instant;
 #[derive(Parser)]
 #[command(name = "whence")]
 #[command(about = "Locate commands in PATH", long_about = None)]
+#[allow(clippy::struct_excessive_bools)]
 struct Cli {
     /// Show all matches in PATH instead of just the first
     #[arg(short, long)]
@@ -260,24 +261,23 @@ fn deduplicate_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 /// - Colorized paths (green for executables, cyan for symlinks)
 fn print_path(path: &Path, show_details: bool, show_symlinks: bool) {
     let symlink_metadata = fs::symlink_metadata(path).ok();
-    let is_symlink = symlink_metadata.as_ref().map_or(false, |m| m.is_symlink());
+    let is_symlink = symlink_metadata
+        .as_ref()
+        .is_some_and(std::fs::Metadata::is_symlink);
 
     // Get symlink target if applicable
     let symlink_target = if is_symlink && show_symlinks {
-        fs::read_link(path).ok().and_then(|target| {
-            let absolute_target = if target.is_absolute() {
+        fs::read_link(path).ok().map(|target| {
+            if target.is_absolute() {
                 target
+            } else if let Some(parent) = path.parent() {
+                parent
+                    .join(&target)
+                    .canonicalize()
+                    .unwrap_or(parent.join(target))
             } else {
-                if let Some(parent) = path.parent() {
-                    parent
-                        .join(&target)
-                        .canonicalize()
-                        .unwrap_or(parent.join(target))
-                } else {
-                    target
-                }
-            };
-            Some(absolute_target)
+                target
+            }
         })
     } else {
         None
@@ -307,7 +307,7 @@ fn print_path(path: &Path, show_details: bool, show_symlinks: bool) {
         path_str.bright_green()
     };
 
-    println!("{}", colored_path);
+    println!("{colored_path}");
 
     // Print symlink target on second line if applicable
     if let Some(target) = symlink_target {
@@ -323,23 +323,23 @@ fn build_json_match(
     show_details: bool,
 ) -> JsonMatch {
     let symlink_metadata = fs::symlink_metadata(path).ok();
-    let is_symlink = symlink_metadata.as_ref().map_or(false, |m| m.is_symlink());
+    let is_symlink = symlink_metadata
+        .as_ref()
+        .is_some_and(std::fs::Metadata::is_symlink);
 
     let symlink_target = if is_symlink && show_symlinks {
-        fs::read_link(path).ok().and_then(|target| {
+        fs::read_link(path).ok().map(|target| {
             let absolute_target = if target.is_absolute() {
                 target
+            } else if let Some(parent) = path.parent() {
+                parent
+                    .join(&target)
+                    .canonicalize()
+                    .unwrap_or(parent.join(target))
             } else {
-                if let Some(parent) = path.parent() {
-                    parent
-                        .join(&target)
-                        .canonicalize()
-                        .unwrap_or(parent.join(target))
-                } else {
-                    target
-                }
+                target
             };
-            Some(absolute_target.display().to_string())
+            absolute_target.display().to_string()
         })
     } else {
         None
@@ -348,14 +348,13 @@ fn build_json_match(
     let (size, permissions, modified) = if show_details {
         fs::metadata(path)
             .ok()
-            .map(|metadata| {
+            .map_or((None, None, None), |metadata| {
                 (
                     Some(metadata.len()),
                     Some(format_permissions(metadata.permissions().mode())),
                     Some(format_modified_time(&metadata)),
                 )
             })
-            .unwrap_or((None, None, None))
     } else {
         (None, None, None)
     };
@@ -389,11 +388,8 @@ fn print_stats(stats: &SearchStats) {
         "Matches found:".bright_cyan(),
         stats.matches_found
     );
-    eprintln!(
-        "  {} {:.2} ms",
-        "Time taken:".bright_cyan(),
-        stats.duration_micros as f64 / 1000.0
-    );
+    let duration_ms = f64::from(u32::try_from(stats.duration_micros).unwrap_or(u32::MAX)) / 1000.0;
+    eprintln!("  {} {:.2} ms", "Time taken:".bright_cyan(), duration_ms);
 }
 
 /// Format Unix permissions in rwxrwxrwx format
@@ -401,7 +397,7 @@ fn format_permissions(mode: u32) -> String {
     let user = triplet(mode, 6);
     let group = triplet(mode, 3);
     let other = triplet(mode, 0);
-    format!("{}{}{}", user, group, other)
+    format!("{user}{group}{other}")
 }
 
 /// Format a permission triplet (rwx)
@@ -409,24 +405,25 @@ fn triplet(mode: u32, shift: u32) -> String {
     let read = if mode & (0o4 << shift) != 0 { 'r' } else { '-' };
     let write = if mode & (0o2 << shift) != 0 { 'w' } else { '-' };
     let exec = if mode & (0o1 << shift) != 0 { 'x' } else { '-' };
-    format!("{}{}{}", read, write, exec)
+    format!("{read}{write}{exec}")
 }
 
 /// Format file size in human-readable format
 fn format_size(size: u64) -> String {
     const UNITS: &[&str] = &["B", "K", "M", "G", "T"];
-    let mut size = size as f64;
+    let original_size = size;
+    let mut size_f64 = f64::from(u32::try_from(size).unwrap_or(u32::MAX));
     let mut unit_idx = 0;
 
-    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
-        size /= 1024.0;
+    while size_f64 >= 1024.0 && unit_idx < UNITS.len() - 1 {
+        size_f64 /= 1024.0;
         unit_idx += 1;
     }
 
     if unit_idx == 0 {
-        format!("{}{}", size as u64, UNITS[unit_idx])
+        format!("{}{}", original_size, UNITS[unit_idx])
     } else {
-        format!("{:.1}{}", size, UNITS[unit_idx])
+        format!("{:.1}{}", size_f64, UNITS[unit_idx])
     }
 }
 
@@ -509,7 +506,7 @@ mod tests {
     #[test]
     fn test_find_in_path_nonexistent() {
         let path_var = "/usr/bin:/bin";
-        let results = find_in_path("nonexistent_command_xyz", &path_var, false);
+        let results = find_in_path("nonexistent_command_xyz", path_var, false);
         assert!(results.is_empty());
     }
 
