@@ -1,4 +1,5 @@
 use clap::Parser;
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -12,6 +13,14 @@ struct Cli {
     #[arg(short, long)]
     all: bool,
 
+    /// Show symlink targets with full resolved paths
+    #[arg(short = 'L', long)]
+    symlinks: bool,
+
+    /// Remove duplicate paths from results
+    #[arg(short, long)]
+    unique: bool,
+
     /// Command names to search for
     #[arg(required = true)]
     commands: Vec<String>,
@@ -24,13 +33,22 @@ fn main() {
     let mut all_found = true;
 
     for command in &cli.commands {
-        let matches = find_in_path(command, &path_var, cli.all);
+        let mut matches = find_in_path(command, &path_var, cli.all);
+
+        // Deduplicate if requested
+        if cli.unique {
+            matches = deduplicate_paths(matches);
+        }
 
         if matches.is_empty() {
             all_found = false;
         } else {
             for path in matches {
-                println!("{}", path.display());
+                if cli.symlinks {
+                    print_with_symlink_info(&path);
+                } else {
+                    println!("{}", path.display());
+                }
             }
         }
     }
@@ -100,6 +118,56 @@ fn is_executable(path: &Path) -> bool {
     } else {
         false
     }
+}
+
+/// Remove duplicate paths while preserving order
+///
+/// Returns a new vector with only unique paths, maintaining the order
+/// of first occurrence.
+fn deduplicate_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+
+    for path in paths {
+        if seen.insert(path.clone()) {
+            result.push(path);
+        }
+    }
+
+    result
+}
+
+/// Print a path with symlink information if it's a symlink
+///
+/// Shows the symlink target as an absolute path:
+/// /path/to/link -> /absolute/path/to/target
+fn print_with_symlink_info(path: &Path) {
+    // Use symlink_metadata to check if it's a symlink without following it
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.is_symlink() {
+            // Read the link target
+            if let Ok(target) = fs::read_link(path) {
+                // Resolve to absolute path
+                let absolute_target = if target.is_absolute() {
+                    target
+                } else {
+                    // Resolve relative symlink against parent directory
+                    if let Some(parent) = path.parent() {
+                        parent.join(&target)
+                            .canonicalize()
+                            .unwrap_or(parent.join(target))
+                    } else {
+                        target
+                    }
+                };
+                println!("{} -> {}", path.display(), absolute_target.display());
+                return;
+            }
+        }
+    }
+
+    // If not a symlink or error reading, just print the path
+    println!("{}", path.display());
 }
 
 #[cfg(test)]
