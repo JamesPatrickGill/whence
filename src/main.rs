@@ -2,11 +2,13 @@ use chrono::{DateTime, Local};
 use clap::Parser;
 use colored::*;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Parser)]
 #[command(name = "whence")]
@@ -28,19 +30,76 @@ struct Cli {
     #[arg(short, long)]
     long: bool,
 
+    /// Show performance statistics
+    #[arg(short, long)]
+    stats: bool,
+
+    /// Output results as JSON
+    #[arg(short, long)]
+    json: bool,
+
     /// Command names to search for
     #[arg(required = true)]
     commands: Vec<String>,
 }
 
+#[derive(Debug, Default)]
+struct SearchStats {
+    directories_searched: usize,
+    files_checked: usize,
+    matches_found: usize,
+    duration_micros: u128,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct JsonMatch {
+    command: String,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symlink_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct JsonOutput {
+    matches: Vec<JsonMatch>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<JsonStats>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct JsonStats {
+    directories_searched: usize,
+    files_checked: usize,
+    matches_found: usize,
+    duration_micros: u128,
+}
+
 fn main() {
     let cli = Cli::parse();
 
+    let start_time = Instant::now();
     let path_var = env::var("PATH").unwrap_or_default();
+    let path_dirs = parse_path(&path_var);
+
+    let mut stats = SearchStats {
+        directories_searched: path_dirs.len(),
+        files_checked: 0,
+        matches_found: 0,
+        duration_micros: 0,
+    };
+
     let mut all_found = true;
+    let mut json_matches = Vec::new();
 
     for command in &cli.commands {
-        let mut matches = find_in_path(command, &path_var, cli.all);
+        let (mut matches, files_checked) = find_in_path_with_stats(command, &path_var, cli.all);
+        stats.files_checked += files_checked;
 
         // Deduplicate if requested
         if cli.unique {
@@ -50,10 +109,43 @@ fn main() {
         if matches.is_empty() {
             all_found = false;
         } else {
-            for path in matches {
-                print_path(&path, cli.long, cli.symlinks);
+            stats.matches_found += matches.len();
+
+            if cli.json {
+                // Collect JSON data
+                for path in matches {
+                    json_matches.push(build_json_match(command, &path, cli.symlinks, cli.long));
+                }
+            } else {
+                // Print regular output
+                for path in matches {
+                    print_path(&path, cli.long, cli.symlinks);
+                }
             }
         }
+    }
+
+    stats.duration_micros = start_time.elapsed().as_micros();
+
+    // Output JSON if requested
+    if cli.json {
+        let output = JsonOutput {
+            matches: json_matches,
+            stats: if cli.stats {
+                Some(JsonStats {
+                    directories_searched: stats.directories_searched,
+                    files_checked: stats.files_checked,
+                    matches_found: stats.matches_found,
+                    duration_micros: stats.duration_micros,
+                })
+            } else {
+                None
+            },
+        };
+        println!("{}", serde_json::to_string_pretty(&output).unwrap());
+    } else if cli.stats {
+        // Print stats in human-readable format
+        print_stats(&stats);
     }
 
     if !all_found {
@@ -66,9 +158,11 @@ fn main() {
 /// Returns all matching executable paths if `find_all` is true,
 /// otherwise returns only the first match (respecting PATH order).
 ///
+/// Also returns the number of files checked for statistics.
 /// Uses concurrent search across PATH directories for blazingly fast performance.
-fn find_in_path(command: &str, path_var: &str, find_all: bool) -> Vec<PathBuf> {
+fn find_in_path_with_stats(command: &str, path_var: &str, find_all: bool) -> (Vec<PathBuf>, usize) {
     let dirs = parse_path(path_var);
+    let files_checked = dirs.len(); // We check one file per directory
 
     // Parallel search across all PATH directories
     let mut matches: Vec<(usize, PathBuf)> = dirs
@@ -91,11 +185,13 @@ fn find_in_path(command: &str, path_var: &str, find_all: bool) -> Vec<PathBuf> {
     let results: Vec<PathBuf> = matches.into_iter().map(|(_, path)| path).collect();
 
     // Return first match or all matches
-    if find_all {
+    let final_results = if find_all {
         results
     } else {
         results.into_iter().take(1).collect()
-    }
+    };
+
+    (final_results, files_checked)
 }
 
 /// Parse PATH variable into individual directory paths
@@ -173,7 +269,8 @@ fn print_path(path: &Path, show_details: bool, show_symlinks: bool) {
                 target
             } else {
                 if let Some(parent) = path.parent() {
-                    parent.join(&target)
+                    parent
+                        .join(&target)
                         .canonicalize()
                         .unwrap_or(parent.join(target))
                 } else {
@@ -193,7 +290,8 @@ fn print_path(path: &Path, show_details: bool, show_symlinks: bool) {
             let size = format_size(metadata.len());
             let modified = format_modified_time(&metadata);
 
-            print!("{} {:>8} {:>12} ",
+            print!(
+                "{} {:>8} {:>12} ",
                 perms.bright_yellow(),
                 size.bright_cyan(),
                 modified.bright_blue()
@@ -215,6 +313,87 @@ fn print_path(path: &Path, show_details: bool, show_symlinks: bool) {
     if let Some(target) = symlink_target {
         println!("  └→ {}", target.display().to_string().bright_magenta());
     }
+}
+
+/// Build a JSON match object for a found executable
+fn build_json_match(
+    command: &str,
+    path: &Path,
+    show_symlinks: bool,
+    show_details: bool,
+) -> JsonMatch {
+    let symlink_metadata = fs::symlink_metadata(path).ok();
+    let is_symlink = symlink_metadata.as_ref().map_or(false, |m| m.is_symlink());
+
+    let symlink_target = if is_symlink && show_symlinks {
+        fs::read_link(path).ok().and_then(|target| {
+            let absolute_target = if target.is_absolute() {
+                target
+            } else {
+                if let Some(parent) = path.parent() {
+                    parent
+                        .join(&target)
+                        .canonicalize()
+                        .unwrap_or(parent.join(target))
+                } else {
+                    target
+                }
+            };
+            Some(absolute_target.display().to_string())
+        })
+    } else {
+        None
+    };
+
+    let (size, permissions, modified) = if show_details {
+        fs::metadata(path)
+            .ok()
+            .map(|metadata| {
+                (
+                    Some(metadata.len()),
+                    Some(format_permissions(metadata.permissions().mode())),
+                    Some(format_modified_time(&metadata)),
+                )
+            })
+            .unwrap_or((None, None, None))
+    } else {
+        (None, None, None)
+    };
+
+    JsonMatch {
+        command: command.to_string(),
+        path: path.display().to_string(),
+        symlink_target,
+        size,
+        permissions,
+        modified,
+    }
+}
+
+/// Print performance statistics in human-readable format
+fn print_stats(stats: &SearchStats) {
+    eprintln!();
+    eprintln!("{}", "Statistics:".bright_white().bold());
+    eprintln!(
+        "  {} {}",
+        "Directories searched:".bright_cyan(),
+        stats.directories_searched
+    );
+    eprintln!(
+        "  {} {}",
+        "Files checked:".bright_cyan(),
+        stats.files_checked
+    );
+    eprintln!(
+        "  {} {}",
+        "Matches found:".bright_cyan(),
+        stats.matches_found
+    );
+    eprintln!(
+        "  {} {:.2} ms",
+        "Time taken:".bright_cyan(),
+        stats.duration_micros as f64 / 1000.0
+    );
 }
 
 /// Format Unix permissions in rwxrwxrwx format
@@ -264,6 +443,12 @@ fn format_modified_time(metadata: &fs::Metadata) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Helper function for tests
+    fn find_in_path(command: &str, path_var: &str, find_all: bool) -> Vec<PathBuf> {
+        let (results, _) = find_in_path_with_stats(command, path_var, find_all);
+        results
+    }
 
     #[test]
     fn test_parse_path_basic() {
