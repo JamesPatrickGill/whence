@@ -12,7 +12,14 @@
       "Bash(./target/release/whence -l cargo)",
       "Bash(./target/release/whence -L python3)",
       "Bash(./target/release/whence -l -L python3)",
-      "Bash(./target/release/whence -l -L -u -a python3)"
+      "Bash(./target/release/whence -l -L -u -a python3)",
+      "Bash(./target/release/whence -a -u python3)",
+      "Bash(./target/release/whence -l cargo python3 git)",
+      "Bash(time for i in {1..100})",
+      "Bash(do ./target/release/whence cargo)",
+      "Bash(done)",
+      "Bash(do which cargo)",
+      "Bash(hyperfine --warmup 10 './target/release/whence cargo' 'which cargo')"
     ],
     "deny": [],
     "ask": []

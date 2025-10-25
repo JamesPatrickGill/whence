@@ -1,6 +1,7 @@
 use chrono::{DateTime, Local};
 use clap::Parser;
 use colored::*;
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -60,25 +61,41 @@ fn main() {
     }
 }
 
-/// Search for a command in PATH
+/// Search for a command in PATH using parallel directory scanning
 ///
 /// Returns all matching executable paths if `find_all` is true,
-/// otherwise returns only the first match.
+/// otherwise returns only the first match (respecting PATH order).
+///
+/// Uses concurrent search across PATH directories for blazingly fast performance.
 fn find_in_path(command: &str, path_var: &str, find_all: bool) -> Vec<PathBuf> {
-    let mut results = Vec::new();
+    let dirs = parse_path(path_var);
 
-    for dir in parse_path(path_var) {
-        let candidate = dir.join(command);
-
-        if is_executable(&candidate) {
-            results.push(candidate);
-            if !find_all {
-                break;
+    // Parallel search across all PATH directories
+    let mut matches: Vec<(usize, PathBuf)> = dirs
+        .par_iter()
+        .enumerate()
+        .filter_map(|(index, dir)| {
+            let candidate = dir.join(command);
+            if is_executable(&candidate) {
+                Some((index, candidate))
+            } else {
+                None
             }
-        }
-    }
+        })
+        .collect();
 
-    results
+    // Sort by PATH order (index) to respect priority
+    matches.sort_by_key(|(index, _)| *index);
+
+    // Extract just the paths
+    let results: Vec<PathBuf> = matches.into_iter().map(|(_, path)| path).collect();
+
+    // Return first match or all matches
+    if find_all {
+        results
+    } else {
+        results.into_iter().take(1).collect()
+    }
 }
 
 /// Parse PATH variable into individual directory paths
