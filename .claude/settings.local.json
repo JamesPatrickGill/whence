@@ -8,7 +8,11 @@
       "Bash(./target/release/whence nonexistent_command_xyz)",
       "Bash(echo \"Exit code: $?\")",
       "Bash(./target/release/whence cargo git)",
-      "Bash(./target/release/whence --help)"
+      "Bash(./target/release/whence --help)",
+      "Bash(./target/release/whence -l cargo)",
+      "Bash(./target/release/whence -L python3)",
+      "Bash(./target/release/whence -l -L python3)",
+      "Bash(./target/release/whence -l -L -u -a python3)"
     ],
     "deny": [],
     "ask": []

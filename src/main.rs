@@ -1,4 +1,6 @@
+use chrono::{DateTime, Local};
 use clap::Parser;
+use colored::*;
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -20,6 +22,10 @@ struct Cli {
     /// Remove duplicate paths from results
     #[arg(short, long)]
     unique: bool,
+
+    /// Show detailed file information (permissions, size, modified time)
+    #[arg(short, long)]
+    long: bool,
 
     /// Command names to search for
     #[arg(required = true)]
@@ -44,11 +50,7 @@ fn main() {
             all_found = false;
         } else {
             for path in matches {
-                if cli.symlinks {
-                    print_with_symlink_info(&path);
-                } else {
-                    println!("{}", path.display());
-                }
+                print_path(&path, cli.long, cli.symlinks);
             }
         }
     }
@@ -137,37 +139,109 @@ fn deduplicate_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     result
 }
 
-/// Print a path with symlink information if it's a symlink
+/// Print a path with optional details and colorization
 ///
-/// Shows the symlink target as an absolute path:
-/// /path/to/link -> /absolute/path/to/target
-fn print_with_symlink_info(path: &Path) {
-    // Use symlink_metadata to check if it's a symlink without following it
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.is_symlink() {
-            // Read the link target
-            if let Ok(target) = fs::read_link(path) {
-                // Resolve to absolute path
-                let absolute_target = if target.is_absolute() {
-                    target
+/// Supports:
+/// - Long format with permissions, size, and modified time
+/// - Symlink resolution with colorized arrows
+/// - Colorized paths (green for executables, cyan for symlinks)
+fn print_path(path: &Path, show_details: bool, show_symlinks: bool) {
+    let symlink_metadata = fs::symlink_metadata(path).ok();
+    let is_symlink = symlink_metadata.as_ref().map_or(false, |m| m.is_symlink());
+
+    // Get symlink target if applicable
+    let symlink_target = if is_symlink && show_symlinks {
+        fs::read_link(path).ok().and_then(|target| {
+            let absolute_target = if target.is_absolute() {
+                target
+            } else {
+                if let Some(parent) = path.parent() {
+                    parent.join(&target)
+                        .canonicalize()
+                        .unwrap_or(parent.join(target))
                 } else {
-                    // Resolve relative symlink against parent directory
-                    if let Some(parent) = path.parent() {
-                        parent.join(&target)
-                            .canonicalize()
-                            .unwrap_or(parent.join(target))
-                    } else {
-                        target
-                    }
-                };
-                println!("{} -> {}", path.display(), absolute_target.display());
-                return;
-            }
+                    target
+                }
+            };
+            Some(absolute_target)
+        })
+    } else {
+        None
+    };
+
+    if show_details {
+        // Get metadata (following symlinks for file info)
+        if let Ok(metadata) = fs::metadata(path) {
+            let perms = format_permissions(metadata.permissions().mode());
+            let size = format_size(metadata.len());
+            let modified = format_modified_time(&metadata);
+
+            print!("{} {:>8} {:>12} ",
+                perms.bright_yellow(),
+                size.bright_cyan(),
+                modified.bright_blue()
+            );
         }
     }
 
-    // If not a symlink or error reading, just print the path
-    println!("{}", path.display());
+    // Print the path with color
+    let path_str = path.display().to_string();
+    let colored_path = if is_symlink {
+        path_str.bright_cyan()
+    } else {
+        path_str.bright_green()
+    };
+
+    println!("{}", colored_path);
+
+    // Print symlink target on second line if applicable
+    if let Some(target) = symlink_target {
+        println!("  └→ {}", target.display().to_string().bright_magenta());
+    }
+}
+
+/// Format Unix permissions in rwxrwxrwx format
+fn format_permissions(mode: u32) -> String {
+    let user = triplet(mode, 6);
+    let group = triplet(mode, 3);
+    let other = triplet(mode, 0);
+    format!("{}{}{}", user, group, other)
+}
+
+/// Format a permission triplet (rwx)
+fn triplet(mode: u32, shift: u32) -> String {
+    let read = if mode & (0o4 << shift) != 0 { 'r' } else { '-' };
+    let write = if mode & (0o2 << shift) != 0 { 'w' } else { '-' };
+    let exec = if mode & (0o1 << shift) != 0 { 'x' } else { '-' };
+    format!("{}{}{}", read, write, exec)
+}
+
+/// Format file size in human-readable format
+fn format_size(size: u64) -> String {
+    const UNITS: &[&str] = &["B", "K", "M", "G", "T"];
+    let mut size = size as f64;
+    let mut unit_idx = 0;
+
+    while size >= 1024.0 && unit_idx < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit_idx += 1;
+    }
+
+    if unit_idx == 0 {
+        format!("{}{}", size as u64, UNITS[unit_idx])
+    } else {
+        format!("{:.1}{}", size, UNITS[unit_idx])
+    }
+}
+
+/// Format modified time in human-readable format
+fn format_modified_time(metadata: &fs::Metadata) -> String {
+    if let Ok(modified) = metadata.modified() {
+        let datetime: DateTime<Local> = modified.into();
+        datetime.format("%b %d %H:%M").to_string()
+    } else {
+        "unknown".to_string()
+    }
 }
 
 #[cfg(test)]
