@@ -1,6 +1,20 @@
 # whence
 
-A Rust implementation of the Unix `which` command that locates executables in PATH.
+A command-line tool for locating executables in your PATH, written in Rust.
+
+## Why?
+
+Traditional `which` implementations work fine. This one has colors and uses threads.
+
+## Features
+
+- **Concurrent PATH scanning** - Parallel directory traversal (because why not)
+- **Colorized output** - Visual distinction between executables and symlinks
+- **Detailed file information** - Permissions, sizes, and modification times
+- **Symlink resolution** - See where those links actually point
+- **Duplicate detection** - Identify and filter duplicate PATH entries
+- **Performance statistics** - Detailed timing and search metrics
+- **JSON output** - Machine-readable output for automation
 
 ## Installation
 
@@ -8,54 +22,77 @@ A Rust implementation of the Unix `which` command that locates executables in PA
 cargo install --path .
 ```
 
-This installs both `whence` and `wnc` (abbreviation) commands.
+Installs both `whence` and `wnc` binaries.
 
 ## Usage
 
-Find first match:
+Find a command:
+
 ```bash
 whence cargo
-# /Users/username/.cargo/bin/cargo
 ```
 
-Find all matches with `-a/--all`:
+Show all matches in PATH:
+
 ```bash
 whence -a python3
-# /opt/homebrew/bin/python3
-# /usr/bin/python3
 ```
 
-Search multiple commands:
+Display detailed file information:
+
 ```bash
-whence git cargo rustc
-# /usr/bin/git
-# /Users/username/.cargo/bin/cargo
-# /Users/username/.cargo/bin/rustc
+whence -l cargo
+# rwxr-xr-x     7.2M Jan 15 22:35 /Users/you/.cargo/bin/cargo
 ```
 
-## Features
+Resolve symbolic links:
 
-- Searches PATH environment variable for executables
-- Verifies files are actually executable (not just present)
-- Handles edge cases like empty PATH components (represents current directory)
-- Returns proper exit codes (0 if all found, 1 if any not found)
-- Support for both `whence` and `wnc` commands
+```bash
+whence -L python3
+# /opt/homebrew/bin/python3
+#   └→ /opt/homebrew/Cellar/python@3.13/3.13.5/Frameworks/Python.framework/Versions/3.13/bin/python3.13
+```
+
+Remove duplicate results:
+
+```bash
+whence -a -u python3
+```
+
+Show performance metrics:
+
+```bash
+whence --stats cargo
+```
+
+Output as JSON:
+
+```bash
+whence --json -l -L python3
+```
+
+## Performance
+
+Roughly 3x slower than `which`. The extra features come at a cost.
+
+```
+Benchmark 1: whence cargo
+  Time (mean ± σ):       2.5 ms ±   3.1 ms
+
+Benchmark 2: which cargo
+  Time (mean ± σ):     783.5 µs ± 3411.4 µs
+```
+
+For interactive use, the difference is imperceptible. For tight loops, use `which`.
 
 ## Development
 
-Run tests:
 ```bash
-cargo test
+cargo test              # Run tests
+cargo build --release   # Build optimized binary
+cargo clippy            # Pedantic mode enabled
 ```
 
-Build release:
-```bash
-cargo build --release
-```
+## License
 
-## Implementation Details
-
-- **Path parsing**: Correctly handles empty PATH components as current directory
-- **Executable checking**: Uses Unix permissions to verify execute bits
-- **Exit codes**: Returns 0 only if all requested commands are found
-- **Testing**: Comprehensive unit tests for path parsing and search logic
+MIT or Apache 2.0, your choice.
