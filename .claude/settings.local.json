@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./target/release/whence cargo)",
+      "Bash(./target/release/whence -a python3)",
+      "Bash(./target/release/whence git cargo rustc)",
+      "Bash(./target/release/wnc cargo)",
+      "Bash(./target/release/whence nonexistent_command_xyz)",
+      "Bash(echo \"Exit code: $?\")",
+      "Bash(./target/release/whence cargo git)",
+      "Bash(./target/release/whence --help)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
